@@ -269,6 +269,8 @@ function cleanTeamSide(raw: string): string {
     // מילת פתיחה של תכנית שנדבקה לצד ("לקראת מ. פ''ת - מכבי חיפה") — בלעדיה
     // שם הקבוצה לא מזוהה והכרטיס מציג "אין נתוני טבלה".
     .replace(/^(?:לקראת|משחק|שידור ישיר|ישיר)\s+/u, '')
+    // נקודה בסוף התקציר נדבקת לפעמים לשם הקבוצה ("מאריי סטייט.").
+    .replace(/[.,;:]+$/u, '')
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -368,6 +370,8 @@ const SPORT_SHOW_MARKERS: readonly string[] = [
   'studio',
   'magazine',
   'highlights',
+  // "ערב היורוליג מחזור 18 - פרק 249": מספר פרק אינו שם קבוצה.
+  'פרק',
 ]
 
 /**
@@ -377,6 +381,54 @@ const SPORT_SHOW_MARKERS: readonly string[] = [
  * קבוצות חוץ) — מסתפקים בכך שהכותרת מפוצלת לשני צדדים של ממש. תכנית בעלת
  * צד אחד ("אולפן ליגת העל") אינה עוברת את הבדיקה הזו.
  */
+/**
+ * זיהוי שתי הקבוצות מתוך תקציר המשחק.
+ *
+ * המדריך החדש כותב בכותרת רק את שם המסגרת ("ל. גרמנית שנייה") ושם את
+ * המשחק בתקציר: "שידור חי! כדורגל. נירנברג - אוסנברוק, הליגה הגרמנית
+ * השנייה, ...". הקטע הראשון של התקציר (עד הפסיק הראשון) הוא המשחק, אחרי
+ * שמסירים ממנו את תוויות הפתיחה ("שידור חי!", "כדורגל." וכו').
+ */
+export function parseTeamsFromDescription(
+  description: string | undefined,
+  sport?: SportKind,
+): { home: string; away: string } | null {
+  if (!description) return null
+  const first = description.split(',')[0] ?? ''
+  const cleaned = first.replace(DESCRIPTION_LABEL_RE, '').trim()
+  if (!cleaned) return null
+  return parseMatchTeams(cleaned, sport)
+}
+
+/** תוויות הפתיחה של התקציר — ענף הספורט וסימן השידור החי. */
+const DESCRIPTION_LABEL_RE =
+  /^(?:(?:ב?שידור חי|ב?שידור ישיר|ישיר|כדורגל|כדורסל|ספורט|טניס|הוקי|כדוריד|כדורעף|פוטבול|בייסבול|מרוץ|פורמולה)\s*[.!:•\-–]?\s*)+/u
+
+/** צד בכותרת שנראה כמו שם של מסגרת/מחזור ולא כמו קבוצה. */
+const COMPETITION_SIDE_RE =
+  /ליגה|ליגת|גביע|מחזור|טורניר|אליפות|יורוליג|צ['׳]מפיונשיפ|\bnba\b|\bnfl\b/i
+
+/**
+ * בוחר את זוג הקבוצות: מהכותרת, ואם הכותרת היא רק שם המסגרת — מהתקציר.
+ * כשהכותרת נראית כמו משחק תקין ("ישיר! ה. י-ם - מ. חיפה") היא קובעת,
+ * כי השמות בה קצרים ומדויקים יותר ממה שמופיע לפעמים בתקציר.
+ */
+function resolveMatchTeams(
+  title: string,
+  description: string | undefined,
+  sport?: SportKind,
+): { home: string; away: string } | null {
+  const fromTitle = parseMatchTeams(title, sport)
+  const fromDescription = parseTeamsFromDescription(description, sport)
+  if (fromDescription) {
+    if (!fromTitle) return fromDescription
+    if (fromTitle.home !== fromDescription.home && COMPETITION_SIDE_RE.test(fromTitle.home)) {
+      return fromDescription
+    }
+  }
+  return fromTitle
+}
+
 export function hasMatchShape(title: string): boolean {
   if (parseMatchTeams(title)) return true
   const cleaned = title.replace(TITLE_PREFIX_RE, '')
@@ -529,7 +581,8 @@ export function classifyProgramme(programme: Programme, channel?: Channel): Clas
     }
   }
 
-  const matchTeams = best === 'sport' ? parseMatchTeams(programme.title, sport) : null
+  const matchTeams =
+    best === 'sport' ? resolveMatchTeams(programme.title, programme.description, sport) : null
   const confidence = Math.max(0, Math.min(1, bestScore / 14))
   // פרומו למשחק אינו המלצה: המשחק עצמו מומלץ בנפרד.
   const preview = best === 'sport' && isMatchPreview(programme.title)
@@ -568,7 +621,10 @@ export function classifyProgramme(programme: Programme, channel?: Channel): Clas
     sport,
     isReplay,
     isMatch:
-      best === 'sport' && !preview && !isSportShow(titleText) && hasMatchShape(programme.title),
+      best === 'sport' &&
+      !preview &&
+      !isSportShow(titleText) &&
+      (hasMatchShape(programme.title) || matchTeams !== null),
   }
   const competition = detectCompetition(fullText)
   if (competition) classification.competition = competition
